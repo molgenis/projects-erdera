@@ -3,8 +3,9 @@
 ## For deployment
 
 1. Copy the contents of this script into the script editor UI
-2. Copy the following requirements into the 'dependencies' field
-3. Save and run
+2. Uncomment the job parameter in the client initialisation in the main function
+3. Copy the following requirements into the 'dependencies' field
+4. Save and run
 
 ### Dependencies
 
@@ -14,8 +15,12 @@ python-dotenv
 molgenis-emx2-pyclient
 
 """
+import asyncio
 import logging
+import tempfile
+import zipfile
 from os import environ
+from zipfile import ZipFile
 
 import pandas as pd
 import numpy as np
@@ -38,7 +43,7 @@ if environ.get('MOLGENIS_HOST'):
     MOLGENIS_HOST = environ['MOLGENIS_HOST']
 
 # set logger
-log = logging.getLogger("Staging Area Mapping Participants")
+log = logging.getLogger("Staging Area Mapping Experiments")
 # write logs to an output file instead of to the screen
 logging.basicConfig(level='INFO', filename=OUTPUT_FILE)
 # set level of the logger of the requests library
@@ -80,7 +85,7 @@ def get_mappings_name(rd3_field_name: str):
         'library strategy': ('Experiment types', 'library_strategy'),
         'library source': ('Library source', 'library_source'),
         'tissue type': ('Tissue types', 'tissue'),
-        'erns': ('Erns', 'erns'),
+        'affiliated networks': ('Erns', 'erns'),
         'organisations': ('Organisations', 'Owners')
     }
     return RD3_dict.get(rd3_field_name)
@@ -131,11 +136,10 @@ def match_ontology(gpap_data: list):
     return mappings_dict, unmatched
 
 
-def map_owner_to_organisation(srDNA: pd.DataFrame):
-    """Upload the GPAP owners as organisations in CatalogueOntologies"""
+def map_submitter_to_organisation(submitters: list):
+    """Upload the GPAP owners (submitters) as organisations in CatalogueOntologies"""
     client = Client(
         MOLGENIS_HOST,
-        # schema=SCHEMA_ONTOLOGIES,
         token=MOLGENIS_TOKEN
     )
 
@@ -148,52 +152,101 @@ def map_owner_to_organisation(srDNA: pd.DataFrame):
     organisations_mappings = dict(zip(get_data('organisations')[
                                   'incoming value'], get_data('organisations')['new value']))
 
-    # gather all unique owners as a list
-    owners = srDNA['Owner'].unique().tolist()
-
     # get the new organisations
     new_organisations = [
-        owner for owner in owners if owner not in organisations['name'].to_list()]
+        submitter for submitter in submitters if submitter not in organisations['name'].to_list()]
 
-    # for each new gpap owner, the rd3 organisations needs to be mapped,
+    # for each new gpap submitter, the rd3 organisations needs to be mapped,
     # additionally, they need to be linked to each other.
     new_organisations_df = pd.DataFrame({'name': new_organisations})
+    # update the organisations with the parent (i.e., the official institute)
+    mapped = organisations['name'].map(organisations_mappings)
+    mask = mapped.notna() & (mapped != organisations['parent'])
+    changed = organisations.loc[mask].copy()
+    changed['parent'] = mapped.loc[changed.index]
+
+    # assign parents for newly created organisations
     new_organisations_df['parent'] = new_organisations_df['name'].map(
         organisations_mappings)  # link the official ror ontology as parent
+    
     # add the 'parent' (i.e., the official ror organisation) to the df
-    srDNA['parent_owner'] = srDNA['Owner'].map(organisations_mappings)
+    #samples_srDNA['parent_owner'] = samples_srDNA['submitter'].map(organisations_mappings)
 
-    log.info('Uploading the following organisation(s): %s',
+    log.info('Adding the following organisation(s): %s',
              new_organisations_df['name'])
 
+    # merge the original organisations (with updated parents) with the new organisations
+    organisation_to_upload = pd.concat([changed, new_organisations_df], ignore_index=True)
     # upload the new organisations
-    client.save_table(table='Organisations',
-                      schema=SCHEMA_ONTOLOGIES,
-                      data=new_organisations_df)
+    client.save_table(table='Organisations', 
+                      schema=SCHEMA_ONTOLOGIES, 
+                      data=organisation_to_upload)
 
     # upload the new organisation to ontology mappings
     new_organisations_df = new_organisations_df.rename(columns={
         'name': 'incoming value',
         'parent': 'new value'
     })
-    new_organisations_df['source'] = 'Owner'
-    client.save_table(
-        table='Organisations',
-        schema=SCHEMA_ONTOLOGY_MAPPINGS,
-        data=new_organisations_df
-    )
+    new_organisations_df['source'] = 'Owner' # GPAP field source
+    client.save_table(table='Organisations', 
+                      schema=SCHEMA_ONTOLOGY_MAPPINGS, 
+                      data=new_organisations_df)
 
-    return srDNA
+    # return samples_srDNA
 
+def map_freezes(samples_srDNA: pd.DataFrame):
+    """Map the freeze information to collections"""
+
+    # find the subprojects that do not match the ERDERA freeze format
+    invalids = samples_srDNA.loc[
+        ~samples_srDNA["subproject"].str.contains(r"ERDERA_PF\d+", na=False),
+        "subproject"
+    ].drop_duplicates().dropna().to_list()
+    # log these subrojects
+    log.info('Found subproject not matching the ERDERA freeze format: %s',
+             invalids)
+    
+    # rename the subprojects
+    samples_srDNA["subproject"] = samples_srDNA["subproject"].str.extract(r"(ERDERA_PF\d+)")
+
+    # retrieve collections    
+    client = Client(
+            MOLGENIS_HOST,
+            token=MOLGENIS_TOKEN,
+            schema=MOLGENIS_HOST_SCHEMA_TARGET
+        )
+    collections = client.get(
+        table='Collections',
+        as_df=True,
+        columns='name')
+
+    # find the new freezes, to be added to the collections
+    new_freezes = [freeze for freeze in samples_srDNA['subproject'].unique().dropna() if freeze not in list(collections)]
+
+    if len(new_freezes) > 0: # if there is a new freeze/freezes
+        new_freezes = pd.DataFrame(new_freezes, columns=["name"])
+        new_freezes['id'] = new_freezes['name']
+        new_freezes['type'] = 'Registry'
+        new_freezes['description'] = 'Data freeze ' + new_freezes['name'].str.extract(r"ERDERA_PF(\d+)")[0]
+
+        log.info('Adding the following freezes to the collections: %s',
+                     new_freezes['name'])
+
+        # Upload to collections
+        client.save_table(table='Collections', data=new_freezes)
+
+    return samples_srDNA
 
 def upload_samples(client: Client, data: pd.DataFrame):
     """Build and import the sample metadata based on GPAP's experiments. """
 
-    samples_srDNA = data[['tissue', 'Sample_ID', 'Participant_ID', 'ExperimentID']]\
+    samples_srDNA = data[['tissue', 'Sample_ID', 'Participant_ID', 'ExperimentID', 'erns', 'Owner', 'project', 'subproject']]\
         .rename(columns={
             'tissue': 'tissue type',
             'Participant_ID': 'individuals',
-            'ExperimentID': 'id'
+            'ExperimentID': 'id',
+            'erns': 'affiliated networks',
+            'Owner': 'submitter'
         })
 
     # map tissue type
@@ -203,20 +256,54 @@ def upload_samples(client: Client, data: pd.DataFrame):
 
     tmp = samples_srDNA.loc[samples_srDNA[field_name].isin(
         unmatched)].index  # get the indices of the rows to remove (no match)
+    # clear values without an RD3 ontology term equivalent.
+    samples_srDNA.loc[tmp, field_name] = np.nan
+
+    # map submitter based on Owner field
+    # upload the submitters as organisations
+    map_submitter_to_organisation(submitters=samples_srDNA['submitter'].unique().tolist())
+
+    # map the affiliated networks (ERNs)
+    field_name = 'affiliated networks'
+    matches, unmatched = match_ontology(gpap_data=samples_srDNA[field_name])
+    samples_srDNA[field_name] = samples_srDNA[field_name].replace(matches)
+
+    tmp = samples_srDNA.loc[samples_srDNA[field_name].isin(
+        unmatched)].index
+    # clear values without an RD3 ontology term equivalent.
     # remove rows without a RD3 ontology term equivalent
-    samples_srDNA = samples_srDNA.drop(tmp, axis=0)
+    samples_srDNA.loc[tmp, field_name] = np.nan
+
+    # combine project and subproject from GPAP to included in resources in RD3
+    samples_srDNA['tmp'] = np.where(samples_srDNA['project'].str.contains(
+        'Solve-RD', na=False), 'Solve-RD', pd.NA)  # capture the Solve-RD experiments
+    samples_srDNA['tmp2'] = np.where(samples_srDNA['project'].str.contains(
+        'ERDERA', na=False), 'ERDERA', pd.NA)  # capture the ERDERA experiments
+    # rename the freeze information
+    samples_srDNA = map_freezes(samples_srDNA=samples_srDNA)
+    
+    # merge project and subproject
+    samples_srDNA['included in resources'] = samples_srDNA[['tmp', 'tmp2', 'subproject']].apply(
+        lambda x: ','.join(pd.unique(x.dropna())), axis=1
+    )
+    # drop the unused columns
+    samples_srDNA = samples_srDNA.drop(columns=['project', 'subproject', 'tmp', 'tmp2'])
+
+    # create a lookup df to set the submitter, ERNs, and resources in the experiments and individuals tables
+    lookup = (samples_srDNA[['id', 'individuals', 'submitter', 'affiliated networks', 'included in resources']]
+        .drop_duplicates()
+    )
 
     # upload samples
     client.save_table(table='Samples srDNA', data=samples_srDNA)
 
+    # return orgs_mapping, resources_mapping
+    return lookup
 
-def upload_srDNA_experiments(client: Client, data: pd.DataFrame):
+def upload_srDNA_experiments(client: Client, data: pd.DataFrame, lookup: pd.DataFrame):
     """This function maps GPAP experiments to srDNA experiments in RD3"""
     srDNA = data[['ExperimentID', 'LocalExperimentID',
                   'kit',
-                  'Owner',
-                  'erns',
-                  'project', 'subproject',
                   'Participant_ID',
                   'library_strategy',
                   'Sample_ID', 'library_source']]\
@@ -234,24 +321,6 @@ def upload_srDNA_experiments(client: Client, data: pd.DataFrame):
     # get the collections
     add_collections(client=client)
 
-    # combine project and subproject from GPAP to included in resources in RD3
-    srDNA['tmp'] = np.where(srDNA['project'].str.contains(
-        'Solve-RD', na=False), 'Solve-RD', pd.NA)  # capture the Solve-RD experiments
-    srDNA['tmp2'] = np.where(srDNA['project'].str.contains(
-        'ERDERA', na=False), 'ERDERA', pd.NA)  # capture the ERDERA experiments
-    # rename the freeze information
-    srDNA.loc[srDNA['subproject'].str.contains(
-        'ERDERA_PF1'), 'subproject'] = 'ERDERA_PF1'
-    srDNA.loc[srDNA['subproject'].str.contains(
-        r"ERDERA_PF2|TOPFANA_01|TOPFANA_02|TOPFANA_03|TOPFANA_04"), 'subproject'] = 'ERDERA_PF2'
-
-    # merge project and subproject
-    srDNA['included in resources'] = srDNA[['tmp', 'tmp2', 'subproject']].apply(
-        lambda x: ','.join(pd.unique(x.dropna())), axis=1
-    )
-    # drop the unused columns
-    srDNA = srDNA.drop(columns=['project', 'subproject', 'tmp', 'tmp2'])
-
     # map library strategy
     field_name = 'library strategy'
     matches, unmatched = match_ontology(gpap_data=srDNA[field_name])
@@ -259,8 +328,8 @@ def upload_srDNA_experiments(client: Client, data: pd.DataFrame):
 
     tmp = srDNA.loc[srDNA[field_name].isin(
         unmatched)].index  # get the indices of the rows to remove (no match)
-    # remove rows without a RD3 ontology term equivalent
-    srDNA = srDNA.drop(tmp, axis=0)
+    # clear values without an RD3 ontology term equivalent.
+    srDNA.loc[tmp, field_name] = np.nan
 
     # map library source
     field_name = 'library source'
@@ -268,36 +337,28 @@ def upload_srDNA_experiments(client: Client, data: pd.DataFrame):
     srDNA[field_name] = srDNA[field_name].replace(matches)
 
     tmp = srDNA.loc[srDNA[field_name].isin(
-        unmatched)].index  # get the indices of the rows to remove (no match)
-    # remove rows without a RD3 ontology term equivalent
-    srDNA = srDNA.drop(tmp, axis=0)
+        unmatched)].index  # get the indices of the unmatched rows
+    # clear values without an RD3 ontology term equivalent.
+    srDNA.loc[tmp, field_name] = np.nan
 
-    # map affiliated organisations based on erns and owner columns
-    # upload the owners as organisations
-    srDNA = map_owner_to_organisation(srDNA=srDNA)
-
-    field_name = 'erns'
-    matches, unmatched = match_ontology(gpap_data=srDNA[field_name])
-    srDNA[field_name] = srDNA[field_name].replace(matches)
-
-    tmp = srDNA.loc[srDNA[field_name].isin(
-        unmatched)].index  # get the indices of the rows to remove (no match)
-    # remove rows without a RD3 ontology term equivalent
-    srDNA = srDNA.drop(tmp, axis=0)
-
-    srDNA['affiliated organisations'] = None
-    for index, row in srDNA.iterrows():
-        erns = row['erns']
-        owner = row['Owner']
-        parent = row['parent_owner']
-        if not pd.isna(erns):
-            srDNA.loc[index, 'affiliated organisations'] = ','.join(
-                str(field) for field in [erns, owner, parent] if pd.notna(field))
-    add_organisations_to_individuals(client=client, ind_org_dict=dict(
-        zip(srDNA['individuals'], srDNA['affiliated organisations'])))
-
-    # remove erns and owner columns
-    srDNA = srDNA.drop(columns=['erns', 'Owner'])
+    # set submitter
+    srDNA['submitter'] = srDNA["id"].map(
+        lookup.set_index("id")["submitter"]
+    )
+    
+    # set affiliated networks (ERNs)
+    srDNA['affiliated networks'] = srDNA["id"].map(
+        lookup.set_index("id")["affiliated networks"]
+    )
+    
+    # set resources
+    srDNA['included in resources'] = srDNA["id"].map(
+        lookup.set_index("id")["included in resources"]
+    )
+    
+    # add the organisations to the individuals table
+    asyncio.run(add_organisations_to_individuals(client=client, 
+                                                 lookup=lookup))
 
     # local experiment id
     srDNA['local experiment id'] = srDNA['id']
@@ -309,13 +370,46 @@ def upload_srDNA_experiments(client: Client, data: pd.DataFrame):
     client.save_table(table='Experiments srDNA', data=srDNA)
 
 
-def add_organisations_to_individuals(client: Client, ind_org_dict: dict):
+async def add_organisations_to_individuals(client: Client, lookup: pd.DataFrame):
     """Add the submitting organisations to the individuals table"""
+    # get the individuals
     individuals = client.get(table='Individuals', as_df=True)
-    individuals['affiliated organisations'] = individuals['id'].map(
-        ind_org_dict)
-    client.save_table(table='Individuals', data=individuals)
+    # create an aggreagtion of the lookups for the individuals (since individuals can have multiple experiments/samples)
+    lookup_agg = (
+        lookup
+        .groupby("individuals", as_index=False)
+        .agg({ # make sure the elements in the lists are unique
+            "submitter": lambda x: ",".join(dict.fromkeys(t for t in ",".join(x.dropna()).split(",") if t)),
+            "affiliated networks": lambda x: ",".join(dict.fromkeys(t for t in ",".join(x.dropna()).split(",") if t)),
+            "included in resources": lambda x: ",".join(dict.fromkeys(t for t in ",".join(x.dropna()).split(",") if t))
+            })
+    )
+    # set submitter
+    individuals['submitter'] = individuals["id"].map(
+        lookup_agg.set_index("individuals")["submitter"]
+    )
+    
+    # set affiliated networks (ERNs)
+    individuals['affiliated networks'] = individuals["id"].map(
+            lookup_agg.set_index("individuals")["affiliated networks"]
+        )
+    
+    # set included in resources
+    individuals['included in resources'] = individuals["id"].map(
+                lookup_agg.set_index("individuals")["included in resources"]
+            )
+    
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        individuals.to_csv(f'{tmp_dir}/Individuals.csv', index=False)
 
+        # initialise an archive 
+        zip_file_name=f'{tmp_dir}/archive.zip'
+
+        # zip the data
+        with ZipFile(zip_file_name, 'w', zipfile.ZIP_DEFLATED) as my_zip:
+            my_zip.write(f'{tmp_dir}/Individuals.csv', 'Individuals.csv')
+        # upload the zipped file
+        await client.upload_file(schema=MOLGENIS_HOST_SCHEMA_TARGET, file_path=zip_file_name)
 
 if __name__ == "__main__":
 
@@ -324,9 +418,12 @@ if __name__ == "__main__":
     db = Client(
         MOLGENIS_HOST,
         schema=MOLGENIS_HOST_SCHEMA_TARGET,
-        token=MOLGENIS_TOKEN
+        token=MOLGENIS_TOKEN,
+        # uncomment when deploying the script remotely
+        job='${jobId}'
     )
 
     # build and import srDNA experiments and samples
-    upload_samples(client=db, data=experiments)
-    upload_srDNA_experiments(client=db, data=experiments)
+    lookup = upload_samples(client=db, data=experiments)
+    upload_srDNA_experiments(client=db, data=experiments, 
+                             lookup=lookup)

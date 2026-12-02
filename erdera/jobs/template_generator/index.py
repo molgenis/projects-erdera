@@ -46,9 +46,7 @@ if len(sys.argv) >= 2:
     log.info('Received args: schema=%s, tables=%s, tag=%s',
              SCHEMA, TABLES, ONTOLOGY_TAG)
 
-
 client = Client(url=HOST, token=environ['MOLGENIS_TOKEN'])
-
 
 class WorkbookStyles(TypedDict):
     """Workbook formats"""
@@ -153,6 +151,10 @@ class BuildTemplate:
         current_header_style = styles['header_default']
         if self.column_is_required(column=column):
             current_header_style = styles['header_required']
+        
+        # temporarly added to ensure the id col in the Files template is marked as required
+        if self.tables[0] == 'Files' and column.name == 'id':
+            current_header_style = styles['header_required']
 
         sheet.write(0, col_index, column.name, current_header_style)
 
@@ -188,6 +190,48 @@ class BuildTemplate:
             if self.column_is_ontology_type_or_ref_to_orgs(column=column):
                 count += 1
         return count > 0
+
+    def add_draft(self,
+                  sheet,
+                  sheet_name: str,
+                  styles: WorkbookStyles,
+                  index: int):
+        
+        current_header_style = styles['header_default']
+
+        lookup = next(
+            (elem for elem in self.lookups 
+                if elem['name'] == 'Boolean'), 
+                None)
+        # if there is already an boolean lookup, get the data (i.e., lookup col and index)
+        if lookup:
+            # get column letter and set template col to this range 
+            lookups_col = lookup['lookups_col']
+            lookups_col_index = lookup['lookups_col_index']
+        else: # if not, create the lookup
+            lookups_col = get_column_letter(self.lookups_col_index+1)
+            lookups_col_index = self.lookups_col_index
+        
+        lookup = { # create lookup
+                    'name': 'Boolean',
+                    'data': [{'name':True}, {'name':False}],
+                    'lookups_col': lookups_col,
+                    'lookups_col_index': lookups_col_index,
+                    'template_sheet': sheet_name,
+                    'template_col': get_column_letter(index+1),
+                    'template_col_index': index,
+                    'formula': f"=lookups!{lookups_col}2:{lookups_col}3"
+                }
+        self.lookups.append(lookup)
+        
+        sheet.write(0, index, 'mg_draft', current_header_style)
+
+        # add comment which will appear when hovered over the field
+        comment_text = "Set to TRUE if you want to save the record as draft which prevents migration."
+        
+        # write comment
+        sheet.write_comment(0, index, comment_text)
+        
 
     def build_sheet(self,
                     workbook, sheet_name: str,
@@ -251,7 +295,13 @@ class BuildTemplate:
                         'Library source',
                         'Sequencing platforms',
                         'Units',
-                        'Library layout'
+                        'Library layout',
+                        'Sequencing enrichment kits',
+                        'Enrichment kit manufacturers',
+                        'Extraction kits',
+                        'Library prep kit manufacturers',
+                        'Library preparation kits', 
+                        'Sample collection methods'
                     ]:
                         query_filter = 'tags=="erdera"'
                         if ONTOLOGY_TAG != "":
@@ -315,8 +365,21 @@ class BuildTemplate:
                                     None,
                                     styles['cell_required'])
 
+            # temporarly added to mark the ID field as required for the files template
+            if self.tables[0] == 'Files':
+                for row_index in range(1, self.max_template_rows):
+                    new_sheet.write(row_index,
+                                    0,
+                                    None,
+                                    styles['cell_required'])
+
             index += 1
         new_sheet.autofit()
+
+        self.add_draft(sheet = new_sheet, 
+                       sheet_name = sheet_name,
+                       index=index,
+                       styles=styles)
 
     def build(self, metadata: Schema):
         """Build template"""
