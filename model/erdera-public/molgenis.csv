@@ -1,0 +1,5 @@
+tableName,tableExtends,columnName,columnType,key,required,refSchema,refTable,refLink,refBack,validation,defaultValue,semantics,description,profiles
+Data providers,,,,,,,,,,,,,Organisations that submit data to RD3. Shown on the Data providers page.,
+Data providers,,acronym,string,1,TRUE,,,,,,,,Short name of the data provider,
+Data providers,,name,string,,TRUE,,,,,,,,Full name of the data provider,
+Data providers,,staging area,string,,,,,,,,,,"Name of the schema of the staging area of the data provider (e.g., Staging Area UMCG). Leave empty if there is no staging area.",

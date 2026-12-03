@@ -2,6 +2,13 @@
 
 We define schemas to capture ERDERA-related data. 
 
+#### Erdera Public
+The `erdera-public` database holds the public pages (`Home`, `About` and `Data providers`). The source code of these pages is in [`pages/`](../pages).
+
+- `Data providers`: The organisations that submit data to RD3. The `Data providers` page shows one card per row, sorted by `acronym`. The `View` button links to the schema in `staging area`. If `staging area` is empty, the card has no button.
+
+To add a data provider, add a row to the `Data providers` table on the server (or upload [`Data providers.csv`](./erdera-public/Data%20providers.csv)). The page does not need to change.
+
 #### Jobs
 The `Jobs` database captures metadata about the jobs that retrieve GPAP and EGA metadata and map them to 
 RD3. The database captures the following information: 
