@@ -15,6 +15,7 @@ molgenis-emx2-pyclient
 
 """
 import logging
+import itertools
 from os import environ
 import ast
 
@@ -152,6 +153,57 @@ def get_staging_area_genes():
 
     return genes
 
+def match_genes(unique_genes: list, client: Client):
+    """Match the GPAP genes to RD3 (HGNC)"""
+    # get the RD3 genes ontology
+    genes_rd3 = client.get(schema=SCHEMA_ONTOLOGIES, table='Genes', as_df = True)
+
+    # get the GPAP ontology values that do not have a name and code match in RD3
+    non_matches = set(unique_genes) - set(genes_rd3['name'])
+
+    # check for which gpap cases have an ontology mapping
+    molgenis = Client(
+        MOLGENIS_HOST,
+        schema=SCHEMA_ONTOLOGY_MAPPINGS,
+        token=MOLGENIS_TOKEN
+    )
+    # get the ones that have a match 
+    genes_mapped = molgenis.get(table='Genes', 
+                                as_df=True)
+    # get the non matches that are new 
+    non_matches_to_upload = [non_match for non_match in non_matches if non_match not in list(genes_mapped['incoming value'])]
+    # get the ones that have an RD3 match
+    genes_mapped = genes_mapped[genes_mapped['new value'].notna()]
+    
+    # create a dictionary of the GPAP value and the new value (RD3)
+    mapping = dict(zip(genes_mapped['incoming value'], genes_mapped['new value']))
+
+    unmatched_df = pd.DataFrame({'incoming value': list(non_matches_to_upload)})
+    unmatched_df = unmatched_df[~unmatched_df['incoming value'].isin(mapping)]
+    unmatched_df[
+        'source'] = f'phenostore_service/api/participants_by_exp/regions/associated_genes'
+
+    molgenis.save_table(table='Genes', data=unmatched_df)
+
+    # get the non_matches without the ones with a mapping 
+    non_matches = non_matches - mapping.keys()
+    return non_matches, mapping
+
+def process_values(value, non_matches, mapping):
+    if pd.isna(value):
+        return value, None
+
+    elems = value.split(",")
+
+    unmatched = [e for e in elems if e in non_matches]
+    processed = [
+        mapping.get(e, e)
+        for e in elems
+        if e not in non_matches
+    ]
+
+    return ",".join(processed), ",".join(unmatched)
+
 def build_import_variants(client: Client, regions: pd.DataFrame):
     # missing: Gene HGVS, gDNA, cDNA, protein, 
     genomic_variants = regions[['sv_type', 'associated_genes', 'region', 'status', 'start_pos', 'chromosome', 'end_pos']].rename(columns={
@@ -174,6 +226,19 @@ def build_import_variants(client: Client, regions: pd.DataFrame):
 
     genomic_variants['start position'] = genomic_variants['start position'].astype('Int64')
     genomic_variants['stop position'] = genomic_variants['stop position'].astype('Int64')
+
+    # map the genes
+    associated_genes = list(genomic_variants['gene id'].dropna())
+    associated_genes = [gene.split(',') for gene in associated_genes]
+
+    unique_genes = list(itertools.chain.from_iterable(associated_genes))
+    non_matches, mappings = match_genes(unique_genes=unique_genes, client=client)
+
+    genomic_variants[["gene id", "gene id other"]] = (
+        genomic_variants["gene id"]
+        .apply(lambda x: process_values(value=x, non_matches=non_matches, mapping=mappings))
+        .apply(pd.Series)
+    )
     
     genomic_variants.drop_duplicates().to_csv('', index=False)
 
