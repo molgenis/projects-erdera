@@ -16,8 +16,21 @@ ONTOLOGIES = 'CatalogueOntologies'
 TARGET = 'erdera'
 SOURCE_PREFIX = 'datamanagement_service/api/experimentsview/'
 
+ONLY_FIRST_FREEZE = pytest.mark.xfail(
+    strict=True, reason='the script keeps only the first freeze of a list of subprojects')
 
-def experiment(experiment_id, participant, **values):
+
+def experiment(experiment_id: str, participant: str, **values) -> dict:
+    """One record of the GPAP staging area 'Experiments' table.
+
+    All fields have a default value, so a test only gives the fields it is about.
+    The submitter ('Owner') has the GPAP format 'institute-PI'.
+
+    :param experiment_id: the GPAP experiment ID
+    :param participant: the GPAP participant ID
+    :param values: fields that replace the default values, by GPAP field name
+    :returns: the record
+    """
     record = {
         'ExperimentID': experiment_id,
         'LocalExperimentID': f'local-{experiment_id}',
@@ -30,7 +43,7 @@ def experiment(experiment_id, participant, **values):
         'library_source': 'GENOMIC',
         'tissue': 'Blood',
         'erns': 'ERN-RND',
-        'Owner': 'Lab A',
+        'Owner': 'umcg-avandeursen',
     }
     record.update(values)
     return record
@@ -39,20 +52,28 @@ def experiment(experiment_id, participant, **values):
 DEFAULT_EXPERIMENTS = [
     experiment('E1', 'P1'),
     experiment('E2', 'P1', subproject='ERDERA_PF2', library_strategy='WGS',
-               tissue='Skin', erns='ERN-ITHACA', Owner='Lab B', kit='Kit B'),
+               tissue='Skin', erns='ERN-ITHACA', Owner='radboudumc-examplepi', kit='Kit B'),
     experiment('E3', 'P2', project='Solve-RD', subproject='TOPFANA_03'),
 ]
 
 
 def mappings(pairs: dict) -> pd.DataFrame:
+    """A table of the 'Ontology mappings' schema.
+
+    :param pairs: the GPAP value and the RD3 value that it maps to
+    :returns: the table, with an 'incoming value' and a 'new value' column
+    """
     return pd.DataFrame({'incoming value': list(pairs), 'new value': list(pairs.values())})
 
 
-def seed(molgenis, experiments=None):
+def seed(molgenis, experiments: list = None):
     """Fill the fake server with a small, consistent data set.
 
     The staging columns are of type 'string' in model/staging_area_gpap, which the
     pyclient returns with the pandas 'string' dtype.
+
+    :param molgenis: the fake server
+    :param experiments: the staging area experiments; the default is DEFAULT_EXPERIMENTS
     """
     molgenis.add_table(STAGING, 'Experiments',
                        pd.DataFrame(experiments or DEFAULT_EXPERIMENTS).astype('string'))
@@ -62,14 +83,14 @@ def seed(molgenis, experiments=None):
     molgenis.add_table(MAPPINGS, 'Experiment types', mappings({'WES': 'Whole exome sequencing'}))
     molgenis.add_table(MAPPINGS, 'Library source', mappings({'GENOMIC': 'Genomic'}))
     molgenis.add_table(MAPPINGS, 'Organisations', mappings({
-        'Lab A': 'University A',
-        'Lab B': 'University B',
-        'Lab C': 'University C',
+        'umcg-avandeursen': 'UMCG',
+        'radboudumc-examplepi': 'Radboudumc',
+        'lumc-examplepi': 'LUMC',
     }))
 
     molgenis.add_table(ONTOLOGIES, 'Organisations', pd.DataFrame({
-        'name': ['Lab A', 'University A', 'Lab C'],
-        'parent': ['University A', None, 'Old university C'],
+        'name': ['umcg-avandeursen', 'UMCG', 'lumc-examplepi'],
+        'parent': ['UMCG', None, 'Old parent of LUMC'],
     }))
 
     molgenis.add_table(TARGET, 'Collections', pd.DataFrame({
@@ -81,21 +102,28 @@ def seed(molgenis, experiments=None):
     molgenis.add_table(TARGET, 'Individuals', pd.DataFrame({
         'id': ['P1', 'P2', 'P3'],
         'gender at birth': ['female', 'male', 'female'],
-        'submitter': [None, None, 'Lab Z'],
+        'submitter': [None, None, 'amc-examplepi'],
         'affiliated networks': [None, None, 'ERN Z'],
         'included in resources': [None, None, 'Collection Z'],
     }))
 
 
 def rows(data: pd.DataFrame, key: str = 'id') -> list:
-    """The uploaded records sorted by key, with missing values as None."""
+    """The uploaded records sorted by key, with missing values as None.
+
+    :param data: the uploaded records
+    :param key: the column to sort on
+    :returns: the records as a list of dictionaries
+    """
     data = data.sort_values(key).astype(object)
     return data.where(data.notna(), None).to_dict('records')
 
 
 @pytest.fixture
 def run_mapping(molgenis, run_script):
-    def seed_and_run(experiments=None):
+    """A function that fills the fake server, runs the script, and returns the server."""
+    def seed_and_run(experiments: list = None):
+        """:param experiments: the staging area experiments; the default is DEFAULT_EXPERIMENTS"""
         seed(molgenis, experiments)
         run_script(SCRIPT)
         return molgenis
@@ -103,6 +131,7 @@ def run_mapping(molgenis, run_script):
 
 
 def test_connects_with_host_and_token_from_environment(run_mapping):
+    """The script connects to the server and with the token that the environment gives."""
     molgenis = run_mapping()
 
     assert molgenis.clients
@@ -111,6 +140,7 @@ def test_connects_with_host_and_token_from_environment(run_mapping):
 
 
 def test_uploads_to_target_schema_in_dependency_order(run_mapping):
+    """Tables are uploaded in this order, so that a reference points to a record that exists."""
     molgenis = run_mapping()
 
     target_tables = [upload.table for upload in molgenis.uploads if upload.schema == TARGET]
@@ -119,6 +149,7 @@ def test_uploads_to_target_schema_in_dependency_order(run_mapping):
 
 
 def test_uploads_samples_with_mapped_ontology_terms(run_mapping):
+    """Each experiment becomes a sample, with GPAP values mapped to RD3 ontology terms."""
     samples = run_mapping().upload_to(TARGET, 'Samples srDNA')
 
     assert list(samples.columns) == [
@@ -126,18 +157,19 @@ def test_uploads_samples_with_mapped_ontology_terms(run_mapping):
         'included in resources']
     assert rows(samples) == [
         {'tissue type': 'Whole blood', 'Sample_ID': 'sample-E1', 'individuals': 'P1', 'id': 'E1',
-         'affiliated networks': 'ERN RND', 'submitter': 'Lab A',
+         'affiliated networks': 'ERN RND', 'submitter': 'umcg-avandeursen',
          'included in resources': 'ERDERA,ERDERA_PF1'},
         {'tissue type': None, 'Sample_ID': 'sample-E2', 'individuals': 'P1', 'id': 'E2',
-         'affiliated networks': 'ERN ITHACA', 'submitter': 'Lab B',
+         'affiliated networks': 'ERN ITHACA', 'submitter': 'radboudumc-examplepi',
          'included in resources': 'ERDERA,ERDERA_PF2'},
         {'tissue type': 'Whole blood', 'Sample_ID': 'sample-E3', 'individuals': 'P2', 'id': 'E3',
-         'affiliated networks': 'ERN RND', 'submitter': 'Lab A',
+         'affiliated networks': 'ERN RND', 'submitter': 'umcg-avandeursen',
          'included in resources': 'Solve-RD'},
     ]
 
 
 def test_uploads_experiments(run_mapping):
+    """Each GPAP experiment becomes an srDNA experiment, with all its columns."""
     experiments = run_mapping().upload_to(TARGET, 'Experiments srDNA')
 
     assert list(experiments.columns) == [
@@ -147,16 +179,36 @@ def test_uploads_experiments(run_mapping):
     assert rows(experiments) == [
         {'id': 'E1', 'alternate ids': 'local-E1', 'target enrichment kit': 'Kit A',
          'individuals': 'P1', 'library strategy': 'Whole exome sequencing', 'sample': 'E1',
-         'library source': 'Genomic', 'submitter': 'Lab A', 'affiliated networks': 'ERN RND',
+         'library source': 'Genomic', 'submitter': 'umcg-avandeursen',
+         'affiliated networks': 'ERN RND',
          'included in resources': 'ERDERA,ERDERA_PF1', 'local experiment id': 'E1'},
         {'id': 'E2', 'alternate ids': 'local-E2', 'target enrichment kit': 'Kit B',
          'individuals': 'P1', 'library strategy': None, 'sample': 'E2',
-         'library source': 'Genomic', 'submitter': 'Lab B', 'affiliated networks': 'ERN ITHACA',
+         'library source': 'Genomic', 'submitter': 'radboudumc-examplepi',
+         'affiliated networks': 'ERN ITHACA',
          'included in resources': 'ERDERA,ERDERA_PF2', 'local experiment id': 'E2'},
         {'id': 'E3', 'alternate ids': 'local-E3', 'target enrichment kit': 'Kit A',
          'individuals': 'P2', 'library strategy': 'Whole exome sequencing', 'sample': 'E3',
-         'library source': 'Genomic', 'submitter': 'Lab A', 'affiliated networks': 'ERN RND',
+         'library source': 'Genomic', 'submitter': 'umcg-avandeursen',
+         'affiliated networks': 'ERN RND',
          'included in resources': 'Solve-RD', 'local experiment id': 'E3'},
+    ]
+
+
+def test_sets_submitter_networks_and_resources_per_experiment(run_mapping):
+    """An experiment gets the values of its own sample, not the combined values of its individual."""
+    experiments = run_mapping([
+        experiment('E1', 'P1', subproject='ERDERA_PF1'),
+        experiment('E2', 'P1', subproject='ERDERA_PF2', erns='ERN-ITHACA',
+                   Owner='radboudumc-examplepi'),
+    ]).upload_to(TARGET, 'Experiments srDNA')
+
+    values = experiments[['id', 'submitter', 'affiliated networks', 'included in resources']]
+    assert rows(values) == [
+        {'id': 'E1', 'submitter': 'umcg-avandeursen', 'affiliated networks': 'ERN RND',
+         'included in resources': 'ERDERA,ERDERA_PF1'},
+        {'id': 'E2', 'submitter': 'radboudumc-examplepi', 'affiliated networks': 'ERN ITHACA',
+         'included in resources': 'ERDERA,ERDERA_PF2'},
     ]
 
 
@@ -176,6 +228,7 @@ def test_uploads_experiments(run_mapping):
 ])
 def test_maps_project_and_subproject_to_included_in_resources(
         run_mapping, project, subproject, expected):
+    """The GPAP project and the freeze in the subproject become the resources of a sample and experiment."""
     molgenis = run_mapping([experiment('E1', 'P1', project=project, subproject=subproject)])
 
     for table in ('Samples srDNA', 'Experiments srDNA'):
@@ -183,7 +236,22 @@ def test_maps_project_and_subproject_to_included_in_resources(
         assert uploaded['included in resources'].tolist() == [expected], table
 
 
+@pytest.mark.parametrize('subproject, expected', [
+    ('ERDERA_PF2,ERDERA_PF2', 'ERDERA,ERDERA_PF2'),
+    ('TOPFANA_01,ERDERA_PF2', 'ERDERA,ERDERA_PF2'),
+    pytest.param('ERDERA_PF1,ERDERA_PF2', 'ERDERA,ERDERA_PF1,ERDERA_PF2', marks=ONLY_FIRST_FREEZE),
+])
+def test_maps_list_of_subprojects_to_included_in_resources(run_mapping, subproject, expected):
+    """A subproject can be a comma-separated list. Each freeze in it is included once."""
+    molgenis = run_mapping([experiment('E1', 'P1', subproject=subproject)])
+
+    for table in ('Samples srDNA', 'Experiments srDNA'):
+        uploaded = molgenis.upload_to(TARGET, table)
+        assert uploaded['included in resources'].tolist() == [expected], table
+
+
 def test_logs_subprojects_that_are_not_a_freeze(run_mapping, caplog):
+    """Subprojects without a freeze are logged once, so that they can be checked."""
     caplog.set_level(logging.INFO)
 
     run_mapping([
@@ -198,6 +266,7 @@ def test_logs_subprojects_that_are_not_a_freeze(run_mapping, caplog):
 
 
 def test_adds_freezes_from_the_data_that_are_not_collections_yet(run_mapping):
+    """A new freeze in the data is added as a collection before the samples refer to it."""
     molgenis = run_mapping([
         experiment('E1', 'P1', subproject='ERDERA_PF1'),
         experiment('E2', 'P1', subproject='ERDERA_PF3'),
@@ -212,12 +281,14 @@ def test_adds_freezes_from_the_data_that_are_not_collections_yet(run_mapping):
 
 
 def test_adds_no_freezes_when_all_freezes_are_collections(run_mapping):
+    """Freezes that are already a collection are not added again."""
     molgenis = run_mapping([experiment('E1', 'P1', subproject='ERDERA_PF1')])
 
     assert len(molgenis.uploads_to(TARGET, 'Collections')) == 1
 
 
 def test_adds_projects_and_first_freezes_as_collections(run_mapping):
+    """The ERDERA and Solve-RD projects and the first two freezes are always added as collections."""
     collections = run_mapping().uploads_to(TARGET, 'Collections')[-1]
 
     assert rows(collections) == [
@@ -231,13 +302,15 @@ def test_adds_projects_and_first_freezes_as_collections(run_mapping):
 
 
 def test_sets_submitter_networks_and_resources_on_all_individuals(run_mapping):
+    """Individuals get the combined values of their experiments. Other individuals lose their values."""
     individuals = run_mapping().upload_to(TARGET, 'Individuals')
 
     assert rows(individuals) == [
-        {'id': 'P1', 'gender at birth': 'female', 'submitter': 'Lab A,Lab B',
+        {'id': 'P1', 'gender at birth': 'female',
+         'submitter': 'umcg-avandeursen,radboudumc-examplepi',
          'affiliated networks': 'ERN RND,ERN ITHACA',
          'included in resources': 'ERDERA,ERDERA_PF1,ERDERA_PF2'},
-        {'id': 'P2', 'gender at birth': 'male', 'submitter': 'Lab A',
+        {'id': 'P2', 'gender at birth': 'male', 'submitter': 'umcg-avandeursen',
          'affiliated networks': 'ERN RND', 'included in resources': 'Solve-RD'},
         {'id': 'P3', 'gender at birth': 'female', 'submitter': None,
          'affiliated networks': None, 'included in resources': None},
@@ -245,6 +318,7 @@ def test_sets_submitter_networks_and_resources_on_all_individuals(run_mapping):
 
 
 def test_combines_values_of_individuals_without_duplicates_or_empty_values(run_mapping):
+    """Values that several experiments of an individual share, or that are empty, are not repeated."""
     individuals = run_mapping([
         experiment('E1', 'P1', subproject='ERDERA_PF1'),
         experiment('E2', 'P1', subproject='ERDERA_PF1'),
@@ -252,11 +326,23 @@ def test_combines_values_of_individuals_without_duplicates_or_empty_values(run_m
     ]).upload_to(TARGET, 'Individuals')
 
     assert rows(individuals)[0] == {
-        'id': 'P1', 'gender at birth': 'female', 'submitter': 'Lab A',
+        'id': 'P1', 'gender at birth': 'female', 'submitter': 'umcg-avandeursen',
         'affiliated networks': 'ERN RND', 'included in resources': 'ERDERA,ERDERA_PF1'}
 
 
+@ONLY_FIRST_FREEZE
+def test_combines_lists_of_subprojects_of_individuals(run_mapping):
+    """Each freeze in the subproject lists of the experiments of an individual is included once."""
+    individuals = run_mapping([
+        experiment('E1', 'P1', subproject='ERDERA_PF1,ERDERA_PF2'),
+        experiment('E2', 'P1', subproject='ERDERA_PF1'),
+    ]).upload_to(TARGET, 'Individuals')
+
+    assert rows(individuals)[0]['included in resources'] == 'ERDERA,ERDERA_PF1,ERDERA_PF2'
+
+
 def test_reports_unmatched_ontology_values(run_mapping):
+    """GPAP values without an RD3 term are added to the ontology mappings, with their GPAP field."""
     molgenis = run_mapping()
 
     assert rows(molgenis.upload_to(MAPPINGS, 'Tissue types'), 'incoming value') == [
@@ -266,6 +352,7 @@ def test_reports_unmatched_ontology_values(run_mapping):
 
 
 def test_reports_nothing_when_all_ontology_values_match(run_mapping):
+    """No values are added to the ontology mappings when all GPAP values have an RD3 term."""
     molgenis = run_mapping()
 
     for table in ('Erns', 'Library source'):
@@ -274,16 +361,18 @@ def test_reports_nothing_when_all_ontology_values_match(run_mapping):
 
 
 def test_adds_new_submitters_and_updates_parents_of_organisations(run_mapping):
+    """New submitters become organisations, and organisations get the parent from the mappings."""
     organisations = run_mapping().upload_to(ONTOLOGIES, 'Organisations')
 
     assert rows(organisations, 'name') == [
-        {'name': 'Lab B', 'parent': 'University B'},
-        {'name': 'Lab C', 'parent': 'University C'},
+        {'name': 'lumc-examplepi', 'parent': 'LUMC'},
+        {'name': 'radboudumc-examplepi', 'parent': 'Radboudumc'},
     ]
 
 
 def test_adds_new_submitters_to_organisation_mappings(run_mapping):
+    """New submitters are added to the organisation mappings, with their parent."""
     organisation_mappings = run_mapping().upload_to(MAPPINGS, 'Organisations')
 
     assert rows(organisation_mappings, 'incoming value') == [
-        {'incoming value': 'Lab B', 'new value': 'University B', 'source': 'Owner'}]
+        {'incoming value': 'radboudumc-examplepi', 'new value': 'Radboudumc', 'source': 'Owner'}]
