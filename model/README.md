@@ -9,6 +9,8 @@ The `erdera-public` database holds the public pages (`Home`, `About` and `Data p
 
 To add a data provider, add a row to the `Data providers` table on the server (or upload [`Data providers.csv`](./erdera-public/Data%20providers.csv)). The page does not need to change.
 
+[`molgenis_settings.csv`](./erdera-public/molgenis_settings.csv) holds only the menu. The pages are not in it: deploy them from [`pages/`](../pages), and do not export the settings of the server back into the repo.
+
 #### Jobs
 The `Jobs` database captures metadata about the jobs that retrieve GPAP and EGA metadata and map them to 
 RD3. The database captures the following information: 
