@@ -17,3 +17,7 @@ tmp/*.csv
 .vscode/
 __pycache__/
 
+# nix dev, ignore postgresql data
+.pgdata*
+# nix dev, ignore postgresql logs
+erdera/server-datamodel-update/dev/*.log
