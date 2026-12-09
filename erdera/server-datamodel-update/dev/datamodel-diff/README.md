@@ -10,9 +10,9 @@ Given two CSV files of metadata — one export per MOLGENIS version — the scri
 2. Identifies columns that exist only in one of the two files.
 3. Builds a unique row key from `tableName` + `columnName` (table-level rows, where `columnName` is empty, remain unique per table).
 4. Computes:
-    - *Added rows* — keys present in the new file but not the old one.
-    - *Removed rows* — keys present in the old file but not the new one.
-    - *Changed attributes* — for rows present in both files, every shared column (except tableName/columnName) whose value differs, recorded as one row per attribute change with old and new values.
+    - **Added rows** — keys present in the new file but not the old one.
+    - **Removed rows** — keys present in the old file but not the new one.
+    - **Changed attributes** — for rows present in both files, every shared column (except tableName/columnName) whose value differs, recorded as one row per attribute change with old and new values.
 5. Prints a summary to the console and writes everything to an Excel workbook.
 
 The script also defines a PROFILE (default `"PATIENT_REGISTRY"`) used only in the output filename.
