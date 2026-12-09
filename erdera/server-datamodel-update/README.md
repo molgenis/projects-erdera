@@ -9,7 +9,7 @@ Whenever there is a model change in the template PATIENT_REGISTRY we need to:
 - Start the update script on the Production server
     - Download schemas: `erdera`, `Staging area ids`, `Staging Area <SUBMITTER>`
     - Delete `Staging Area <SUBMITTER>`
-    - Delete `Staging area id`
+    - Delete `Staging area ids`
     - Delete `erdera`
     - Adjust downloaded schemas with the template PATIENT_REGISTRY_STAGING (if needed)
     - Adjust downloaded schema with the template PATIENT_REGISTRY_ID_BANK (if needed)
