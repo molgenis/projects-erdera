@@ -96,6 +96,10 @@ async def publish(staging_area: str, client: Client):
              staging_area)
     await client.upload_file(data_directory.parent / "data.zip", schema=TARGET)
 
+    # if a staging area is Non-EU, the data is not deleted from the staging area
+    if staging_area.startswith('Non-EU'):
+        return
+
     # delete the migrated records from the staging area by setting the mg_delete to true 
     for file in Path(data_directory).iterdir():
         data = pd.read_csv(file)
@@ -120,22 +124,12 @@ def get_staging_areas(client: Client):
     Get the staging areas to migrate 
     """
     # get all schemas
-    schemas = client.get_schemas()
-    schema_ids = [schema.id for schema in schemas]
-
-    # should not be migrated
-    exclude = {
-        "Staging Area Gpap",
-        "Staging Area Ega",
-        "Staging area ids",
-    }
-
-    # get the schemas to be migrated
-    schemas = [
-        schema for schema in schema_ids
-        if schema.startswith("Staging Area") and schema not in exclude
-    ]
-    return schemas
+    staging_areas = client.get(schema='erdera-public', 
+                               table='Data providers', 
+                               columns=['staging area'],
+                               as_df=True)
+    
+    return list(staging_areas['staging area'].dropna())
 
 def publish_all():
     """
