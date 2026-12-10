@@ -102,7 +102,7 @@ def get_staging_area_genes():
     # get the region field
     genes = participants[['genes', 'report_id']]
 
-    genes = genes.dropna() # drop empty records
+    genes = genes.dropna(ignore_index=True) # drop empty records
 
     # convert to list
     genes['genes'] = genes['genes'].apply(ast.literal_eval)
@@ -170,7 +170,7 @@ def match_genes(unique_genes: list, client: Client):
     # get the ones that have a match 
     genes_mapped = molgenis.get(table='Genes', 
                                 as_df=True)
-    # get the non matches that are new 
+    # get the non matches that are new (i.e., not yet in Ontology mappings db)
     non_matches_to_upload = [non_match for non_match in non_matches if non_match not in list(genes_mapped['incoming value'])]
     # get the ones that have an RD3 match
     genes_mapped = genes_mapped[genes_mapped['new value'].notna()]
@@ -181,7 +181,7 @@ def match_genes(unique_genes: list, client: Client):
     unmatched_df = pd.DataFrame({'incoming value': list(non_matches_to_upload)})
     unmatched_df = unmatched_df[~unmatched_df['incoming value'].isin(mapping)]
     unmatched_df[
-        'source'] = f'phenostore_service/api/participants_by_exp/regions/associated_genes'
+        'source'] = f'phenostore_service/api/participants_by_exp/genes/gene.name' # specific to genes/regions
 
     molgenis.save_table(table='Genes', data=unmatched_df)
 
@@ -190,6 +190,10 @@ def match_genes(unique_genes: list, client: Client):
     return non_matches, mapping
 
 def process_values(value, non_matches, mapping):
+    """If a value does not have a match to the RD3 ontology, 
+    find it in the list of genes and remove it from this list, 
+    add the missing value to the 'gene id other' field, so
+    the information isn't lost."""
     if pd.isna(value):
         return value, None
 
@@ -205,7 +209,7 @@ def process_values(value, non_matches, mapping):
     return ",".join(processed), ",".join(unmatched)
 
 def build_import_variants(client: Client, regions: pd.DataFrame):
-    # missing: Gene HGVS, gDNA, cDNA, protein, 
+    # create subset of data required for the genomic variants table
     genomic_variants = regions[['sv_type', 'associated_genes', 'region', 'status', 'start_pos', 'chromosome', 'end_pos']].rename(columns={
                  'sv_type': 'variant type',
                  'associated_genes': 'gene id',
@@ -228,19 +232,76 @@ def build_import_variants(client: Client, regions: pd.DataFrame):
     genomic_variants['stop position'] = genomic_variants['stop position'].astype('Int64')
 
     # map the genes
+    # create a list of the gene IDs in the data (list of lists)
     associated_genes = list(genomic_variants['gene id'].dropna())
+    # split the lists on a comma to get each gene separately. 
     associated_genes = [gene.split(',') for gene in associated_genes]
-
+    # get the unique gene list
     unique_genes = list(itertools.chain.from_iterable(associated_genes))
+    # get the matches (mappings) and the non-matches (missing in RD3 ontology)
     non_matches, mappings = match_genes(unique_genes=unique_genes, client=client)
 
+    # place the gene ID that does not have a match to the RD3 ontology in the 'gene id other' field
+    genomic_variants['gene id other'] = None
     genomic_variants[["gene id", "gene id other"]] = (
         genomic_variants["gene id"]
         .apply(lambda x: process_values(value=x, non_matches=non_matches, mapping=mappings))
         .apply(pd.Series)
     )
     
-    genomic_variants.drop_duplicates().to_csv('', index=False)
+    client.save_table(table='Genomic variants', data=genomic_variants.drop_duplicates())
+
+def build_import_variants_from_genes(client: Client, genes: pd.DataFrame):
+    # create subset of data required for the genomic variants table
+    genomic_variants = genes[['sv_type', 'gene.name', 
+                              'status', 'alt', 'ref', 'cDNA', 'region', 
+                              'start_pos', 'chromosome', 'end_pos', 
+                              'nucleotide', 'protein', 'report_id', 'sample']].rename(columns={
+                 'sv_type': 'variant type',
+                 'gene.name': 'gene id',
+                 'region': 'chromosomal region',
+                 'status': '',
+                 'start_pos': 'start position',
+                 'chromosome': 'chromosome',
+                 'end_pos': 'stop position',
+                 'alt': 'alternate allele',
+                 'ref': 'reference allele',
+                 'nucleotide': 'genomic HGVS id',
+                 'protein': 'protein HGVS ids'
+                 #'timestamp': ''
+             })
+
+    # create the ID ("region gene ref>alt")
+    part1 = genomic_variants[["sample", "chromosomal region", "gene id"]].apply(
+        lambda x: " ".join(x.dropna().astype(str)),
+        axis=1,
+    ) # first part of region + gene
+
+    part2 = genomic_variants[["reference allele", "alternate allele"]].apply(
+        lambda x: ">".join(x.dropna().astype(str)),
+        axis=1,
+    ) # second part of ref>alt
+    # both parts combined
+    genomic_variants["id"] = (part1 + " " + part2).str.strip()
+
+    genomic_variants['start position'] = genomic_variants['start position'].astype('Int64')
+    genomic_variants['stop position'] = genomic_variants['stop position'].astype('Int64')
+
+    # map the genes
+    genes = genomic_variants['gene id'].dropna()
+    # get the matches (mappings) and the non-matches (missing in RD3 ontology)
+    non_matches, mappings = match_genes(unique_genes=genes, client=client)
+
+    # place the gene ID that does not have a match to the RD3 ontology in the 'gene id other' field
+    genomic_variants['gene id other'] = None
+    genomic_variants[["gene id", "gene id other"]] = (
+        genomic_variants["gene id"]
+        .apply(lambda x: process_values(value=x, non_matches=non_matches, mapping=mappings))
+        .apply(pd.Series)
+    )
+
+    # to do: check out duplicates
+    client.save_table(table='Genomic variants', data=genomic_variants)
 
 def build_import_var_analyses(client: Client, regions: pd.DataFrame):
     # create variant interpretation analyses
@@ -249,15 +310,13 @@ def build_import_var_analyses(client: Client, regions: pd.DataFrame):
         'report_id': 'individuals'
     })
 
-    var_int_ana['individuals'].rename('id').drop_duplicates().to_csv('', index=False)
-    var_int_ana['experiment'].rename('id').drop_duplicates().to_csv('', index=False)
-    
-    var_int_ana.to_csv('', index=False)
-
     # upload and download
-
+    client.save_table(table='Variant interpretation analyses', data=var_int_ana.drop_duplicates())
+   
     with_IDs = client.get(table='Variant interpretation analyses', as_df=True)
     id_auto = dict(zip(with_IDs['individuals'], with_IDs['id']))
+
+    return id_auto
 
 def build_import_var_interpretations(client: Client, regions: pd.DataFrame, id_auto: dict):
     variant_interpretations = regions[['transcript', 'zygosity', 'inheritance', 'significance', 'status', 'region', 'sv_type', 'report_id']].rename(columns={
@@ -293,11 +352,12 @@ def build_import_var_interpretations(client: Client, regions: pd.DataFrame, id_a
     # to be discussed
     variant_interpretations = variant_interpretations.drop(columns=['status'])
 
-    variant_interpretations.to_csv('', index=False)
-
     # upload and download for auto ID
+    client.save_table(table='Variant interpretations', data=variant_interpretations)
     with_IDs = client.get(table='Variant interpretations', as_df=True)
     id_auto = dict(zip(with_IDs['individual'], with_IDs['id']))
+
+    return id_auto
 
 def build_import_var_discussions(client: Client, regions: pd.DataFrame, id_auto: dict):
     var_disc = regions[['report_id', 'significance', 'comments']].rename(columns={
@@ -315,7 +375,7 @@ def build_import_var_discussions(client: Client, regions: pd.DataFrame, id_auto:
     }
     var_disc['classification'] = var_disc['classification'].replace(classification_dict)
 
-    var_disc.to_csv('', index=False)
+    client.save_table(table='Variant discussions', data=var_disc)
 
 if __name__ == "__main__":
 
