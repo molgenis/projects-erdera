@@ -1,0 +1,6 @@
+[tool.pytest.ini_options]
+testpaths = ["tests/python"]
+addopts = "-v -ra"
+
+[tool.autopep8]
+max_line_length = 88
