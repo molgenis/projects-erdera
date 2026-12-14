@@ -207,7 +207,11 @@ def map_freezes(samples_srDNA: pd.DataFrame):
              invalids)
     
     # rename the subprojects
-    samples_srDNA["subproject"] = samples_srDNA["subproject"].str.extract(r"(ERDERA_PF\d+)")
+    freezes = samples_srDNA["subproject"].str.findall(r"ERDERA_PF\d+")
+    samples_srDNA["subproject"] = freezes.apply(
+        lambda found: ','.join(dict.fromkeys(found))
+        if isinstance(found, list) and found else pd.NA
+    )
 
     # retrieve collections    
     client = Client(
@@ -221,7 +225,7 @@ def map_freezes(samples_srDNA: pd.DataFrame):
         columns='name')
 
     # find the new freezes, to be added to the collections
-    new_freezes = [freeze for freeze in samples_srDNA['subproject'].unique().dropna() if freeze not in list(collections)]
+    new_freezes = [freeze for freeze in freezes.explode().dropna().unique() if freeze not in list(collections)]
 
     if len(new_freezes) > 0: # if there is a new freeze/freezes
         new_freezes = pd.DataFrame(new_freezes, columns=["name"])

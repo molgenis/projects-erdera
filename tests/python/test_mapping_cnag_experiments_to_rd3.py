@@ -19,10 +19,6 @@ SOURCE_PREFIX = 'datamanagement_service/api/experimentsview/'
 REPO_ROOT = Path(__file__).resolve().parents[2]
 STAGING_MODEL = REPO_ROOT / 'model/staging_area_gpap/molgenis.csv'
 
-ONLY_FIRST_FREEZE = pytest.mark.xfail(
-    strict=True,
-    reason='the script keeps only the first freeze of a list of subprojects')
-
 
 def experiment(experiment_id: str, participant: str, **values) -> dict:
     """One record of the GPAP staging area 'Experiments' table.
@@ -265,8 +261,7 @@ def test_maps_project_and_subproject_to_included_in_resources(
 @pytest.mark.parametrize('subproject, expected', [
     ('ERDERA_PF2,ERDERA_PF2', 'ERDERA,ERDERA_PF2'),
     ('TOPFANA_01,ERDERA_PF2', 'ERDERA,ERDERA_PF2'),
-    pytest.param('ERDERA_PF1,ERDERA_PF2', 'ERDERA,ERDERA_PF1,ERDERA_PF2',
-                 marks=ONLY_FIRST_FREEZE),
+    ('ERDERA_PF1,ERDERA_PF2', 'ERDERA,ERDERA_PF1,ERDERA_PF2'),
 ])
 def test_maps_list_of_subprojects_to_included_in_resources(
         run_mapping, subproject, expected):
@@ -298,6 +293,18 @@ def test_adds_freezes_from_the_data_that_are_not_collections_yet(run_mapping):
         experiment('E1', 'P1', subproject='ERDERA_PF1'),
         experiment('E2', 'P1', subproject='ERDERA_PF3'),
         experiment('E3', 'P2', subproject='ERDERA_PF3_batch2'),
+    ])
+
+    new_freezes = molgenis.uploads_to(TARGET, 'Collections')[0]
+    assert rows(new_freezes) == [
+        {'name': 'ERDERA_PF3', 'id': 'ERDERA_PF3', 'type': 'Registry',
+         'description': 'Data freeze 3'},
+    ]
+
+
+def test_adds_new_freezes_from_a_list_of_subprojects(run_mapping):
+    molgenis = run_mapping([
+        experiment('E1', 'P1', subproject='ERDERA_PF1,ERDERA_PF3'),
     ])
 
     new_freezes = molgenis.uploads_to(TARGET, 'Collections')[0]
@@ -368,7 +375,6 @@ def test_combines_values_of_individuals_without_duplicates_or_empty_values(
         'included in resources': 'ERDERA,ERDERA_PF1'}
 
 
-@ONLY_FIRST_FREEZE
 def test_combines_lists_of_subprojects_of_individuals(run_mapping):
     individuals = run_mapping([
         experiment('E1', 'P1', subproject='ERDERA_PF1,ERDERA_PF2'),
