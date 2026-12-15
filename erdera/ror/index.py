@@ -25,7 +25,8 @@ from tqdm import tqdm
 COUNTRY_MAPPINGS = {
     'The Netherlands': 'Netherlands (the)',
     'Türkiye': 'Turkey',
-    'United Kingdom': 'United Kingdom of Great Britain and Northern Ireland (the)'
+    'United Kingdom': 'United Kingdom of Great Britain and Northern Ireland (the)',
+    'South Korea': 'Korea (the Republic of)'
 }
 
 
