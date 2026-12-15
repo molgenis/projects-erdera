@@ -31,6 +31,7 @@ load_dotenv()
 SERVER_URL = 'http://localhost:8080/'
 TOKEN = os.environ.get("MOLGENIS_TOKEN")
 OUTPUT_FILE = os.environ.get("OUTPUT_FILE")
+ID_BANK = 'Staging area ids'
 
 if os.environ.get('MOLGENIS_HOST'):
     SERVER_URL = os.environ['MOLGENIS_HOST']
@@ -66,6 +67,9 @@ async def publish(staging_area: str, client: Client):
     zf.extractall(path=data_directory)
 
     has_data = False
+
+    sample_identifiers = pd.DataFrame(columns=['id'])
+    experiment_identifiers = pd.DataFrame(columns=['id'])
     for file in Path(data_directory).iterdir():
         # do not migrate
         if file.name in ["molgenis.csv", "molgenis_members.csv", "molgenis_settings.csv"]:
@@ -79,6 +83,14 @@ async def publish(staging_area: str, client: Client):
 
         # if there is no data in the staging area, the next steps can be skipped
         has_data = True
+
+        # save the automatically created IDs 
+        if file.name in ['Samples lrGS.csv', 'Samples RNA.csv', 'Samples OGM.csv']:
+            sample_identifiers = pd.concat([sample_identifiers, 
+                                            data[['id']]])
+        elif file.name in ['Experiments lrGS.csv', 'Experiments RNA.csv', 'Experiments OGM.csv']:
+            experiment_identifiers = pd.concat([experiment_identifiers,
+                                                data[['id']]])
         
         # check if there is any draft data
         if data['mg_draft'].any():
@@ -114,8 +126,11 @@ async def publish(staging_area: str, client: Client):
     log.info(f'Deleting data from {[f.stem for f in data_directory.iterdir()]} of {staging_area}')
     await client.upload_file(f"{data_directory.parent}/data.zip", schema=staging_area)
 
-    # reupload the created IDs to the ID bank
-
+    # reupload the automatically created IDs to the ID bank
+    if not sample_identifiers.empty:
+        client.save_table(schema=ID_BANK, table='Sample identifiers', data=sample_identifiers)
+    if not experiment_identifiers.empty:
+        client.save_table(schema=ID_BANK, table='Experiment identifiers', data=experiment_identifiers)
 
     # delete the data folder and its contents.
     shutil.rmtree(data_directory)
