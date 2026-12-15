@@ -6,8 +6,9 @@
 then shut everything down gracefully on Ctrl+C or after the wait.
 
 Usage:
-    uv run run_emx2_dual_instance.py                 # wait for both, then stop
-    uv run run_emx2_dual_instance.py --keep-running  # wait for both, keep them running
+    uv run run_emx2_dual_instance.py                  # wait for both, then stop
+    uv run run_emx2_dual_instance.py --keep-running   # wait for both, keep them running
+    uv run run_emx2_dual_instance.py --timeout 600    # allow up to 10 min to come up
 """
 
 import argparse
@@ -25,7 +26,10 @@ INSTANCES = [
     {"nix": "molgenis-emx2-13.243.2-all.nix", "port": 8081, "log": "emx2-13.243.2.log"},
 ]
 
-WAIT_TIMEOUT_S = 10  # max seconds to wait for both instances to come up
+# Default max seconds to wait for both instances to come up. The first run
+# can take several minutes (nix downloads nixpkgs + JARs, JVM cold start),
+# so this is generous by default; override with --timeout.
+WAIT_TIMEOUT_S = 600
 
 
 def start_instance(inst):
@@ -99,13 +103,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--keep-running", action="store_true",
                         help="leave both instances running after they are up")
+    parser.add_argument("--timeout", type=int, default=WAIT_TIMEOUT_S,
+                        metavar="SECONDS",
+                        help=f"max seconds to wait for both instances "
+                             f"(default: {WAIT_TIMEOUT_S})")
     args = parser.parse_args()
 
     procs = []
     try:
         for inst in INSTANCES:
             procs.append(start_instance(inst))
-        wait_for_all(INSTANCES, procs, WAIT_TIMEOUT_S)
+        wait_for_all(INSTANCES, procs, args.timeout)
         print("\nBoth EMX2 instances are running.")
         if args.keep_running:
             print("Keeping them running. Press Ctrl+C to stop.")

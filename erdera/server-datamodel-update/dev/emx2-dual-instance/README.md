@@ -63,7 +63,7 @@ Once you see `Both EMX2 instances are running.`:
 ## What the script does
 
 1. Starts both `nix-shell <file>.nix --run "java -jar $EMX2_JAR"` processes, each in its own session/process group, output captured to the instance's log file.
-2. Polls `http://localhost:<port>/` on both instances (1 s interval) until both answer HTTP — or fails after **10 s** (`WAIT_TIMEOUT_S`), printing which instance(s) didn't come up.
+2. Polls `http://localhost:<port>/` on both instances (1 s interval) until both answer HTTP — or fails after the timeout (`WAIT_TIMEOUT_S`, default **600 s**, override with `--timeout`), printing which instance(s) didn't come up.
 3. Without `--keep-running`: shuts everything down immediately. With `--keep-running`: keeps both alive and monitors them until Ctrl+C.
 4. **Shutdown (always runs, also on error or Ctrl+C):**
     - Sends `SIGTERM` to each instance's process group (kills both `nix-shell` and the JVM; escalates to SIGKILL after 15 s).
@@ -72,7 +72,7 @@ Once you see `Both EMX2 instances are running.`:
 ## Exit codes
 
 - **0** — both instances came up and were shut down cleanly
-- **1** — an instance exited early (see its log file) or the 10 s startup timeout was hit
+- **1** — an instance exited early (see its log file) or the startup timeout was hit
 
 ## Configuration
 
@@ -91,7 +91,7 @@ INSTANCES = [
 - `port` — **must match `MOLGENIS_HTTP_PORT` (i.e. `webPort`) in that `.nix` file**, since the health check polls this port
 - `log` — where stdout/stderr of the instance is written
 
-`WAIT_TIMEOUT_S` (default 10) controls how long the script waits for both web apps to answer. On slower machines or a cold Nix store, increase this.
+`WAIT_TIMEOUT_S` (default 600) controls how long the script waits for both web apps to answer; override per run with `--timeout <seconds>`. The generous default covers the first run, where Nix downloads nixpkgs and the JARs and the JVM cold-starts.
 
 `In the .nix files` — the port/data settings in the `let` block:
 
@@ -194,7 +194,7 @@ Data persists across runs, which makes this convenient for repeated comparison/t
 ## Troubleshooting
 
 - **"exited early with code ..."** — check the instance's log file named in the error message. Common causes: a port (8080/8081 or 5432/5433) already occupied by another service, or a stale lock in `PGDATA` after an unclean shutdown (`pg_ctl -D` .`pgdata_X stop`, then retry).
-- **Timeout after 10 s** — the JVM (especially first run) may simply need longer. Increase `WAIT_TIMEOUT_S` or use `--keep-running` and watch the log files.
+- **Startup timeout** — the JVM (especially first run) may simply need longer. Rerun with a larger `--timeout` (or increase `WAIT_TIMEOUT_S`), or use `--keep-running` and watch the log files.
 - **PostgreSQL failed to start** — the shell hook prints the last 20 lines of `$PGDATA/postgres.log`; read that for the actual error.
 - **Leftover PostgreSQL after a crash** — `pg_ctl` starts Postgres detached, so a hard kill of the script can leave it running: `nix-shell molgenis-emx2-13.195.0-all.nix --run "pg_ctl -D '$PGDATA' stop"` (and likewise for the second file), or kill the `postgres` processes listening on 5432/5433.
 - **Wrong JAR checksum after updating the version** — regenerate the hash as described under Adding a different EMX2 version, step 2.
