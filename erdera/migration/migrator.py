@@ -86,6 +86,7 @@ async def publish(staging_area: str, client: Client):
             return # if this is the case, the data won't be migrated
 
     if not has_data:
+        log.info('No data to migrate for %s', staging_area)
         return
     
     # zip the folder and upload to the target database
@@ -112,6 +113,9 @@ async def publish(staging_area: str, client: Client):
     # upload zip to staging area to delete the records
     log.info(f'Deleting data from {[f.stem for f in data_directory.iterdir()]} of {staging_area}')
     await client.upload_file(f"{data_directory.parent}/data.zip", schema=staging_area)
+
+    # reupload the created IDs to the ID bank
+
 
     # delete the data folder and its contents.
     shutil.rmtree(data_directory)
