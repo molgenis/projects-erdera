@@ -44,5 +44,7 @@ Library source,Gpap,,,,,,Library source list extracted from GPAP,,
 Library source,,new value,ontology,,,,The value that the external value should be mapped to,CatalogueOntologies,Library source
 Kits,Gpap,,,,,,The kits extracted from GPAP,,
 Kits,,new value,,,,,The new value the kit should be mapped to,,
+Genes,Gpap,,,,,,The genes extracted from GPAP,,
+Genes,,new value,ontology,,,,The new value the gene should be mapped to,CatalogueOntologies,Genes
 Mappings,,is obsolete,bool,,,false,"if true, this mapping is obsolete",,
 Mappings,,comment,text,,,,Additional context about the mapping,,
